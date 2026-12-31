@@ -176,8 +176,16 @@ class IsoCopy:
             )
 
     def stop_spawned_process(self):
-        if self.spawned_process:
-            self.spawned_process.kill()
+        process = self.spawned_process
+        if process is None or process.poll() is not None:
+            return
+
+        # The copy script runs dd and pv in subshells. Killing only the script
+        # would leave them writing to the disk.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
     def signal_handler(self, number, frame):
         request_stop(number)
@@ -225,7 +233,7 @@ class IsoCopy:
     def create_partition_table(self, drive):
         # Delete old partitions
         run(["dd", "if=/dev/zero", "of={}".format(drive), "bs=1M", "count=1"])
-        run(["parted", drive, "mktable", "msdos"])
+        run(["parted", "-s", drive, "mktable", "msdos"])
 
     def wait_for_partition(self, partition):
         """parted returns before udev created the node mkfs is about to use."""
@@ -237,14 +245,14 @@ class IsoCopy:
         partition1 = "{}1".format(drive)
 
         # Create FAT32, bootable
-        run(["parted", drive, "mkpart", "primary", "fat32", "1", "100%"])
+        run(["parted", "-s", drive, "mkpart", "primary", "fat32", "1", "100%"])
         self.wait_for_partition(partition1)
 
         # Wipe the old one
         run(["wipefs", "-a", partition1, "--force"], False)
 
         run(["mkfs.vfat", partition1])
-        run(["parted", drive, "set", "1", "boot", "on"])  # bios boot support
+        run(["parted", "-s", drive, "set", "1", "boot", "on"])  # bios boot support
 
     def create_windows_partitions(self, drive):
         partition1 = "{}1".format(drive)
@@ -261,6 +269,7 @@ class IsoCopy:
         run(
             [
                 "parted",
+                "-s",
                 "-a",
                 "minimal",
                 drive,
@@ -276,6 +285,7 @@ class IsoCopy:
         run(
             [
                 "parted",
+                "-s",
                 "-a",
                 "minimal",
                 drive,
@@ -295,7 +305,7 @@ class IsoCopy:
         run(["mkfs.ntfs", "-f", "-v", partition1])
         run(["mkfs.fat", "-F32", partition2])
 
-        run(["parted", drive, "set", "1", "boot", "on"])
+        run(["parted", "-s", drive, "set", "1", "boot", "on"])
 
         # Create UEFI supports file NTFS format on partition2
         # uefi image url: "https://github.com/pbatard/rufus/raw/master/res/uefi/assets/uefi-ntfs.img",
@@ -307,8 +317,8 @@ class IsoCopy:
 
         run(["dd", "if={}".format(uefi_ntfs_path), "of={}".format(partition2)])
 
-        run(["parted", drive, "set", "2", "hidden", "on"])
-        run(["parted", drive, "set", "2", "esp", "on"])
+        run(["parted", "-s", drive, "set", "2", "hidden", "on"])
+        run(["parted", "-s", drive, "set", "2", "esp", "on"])
 
         sync()
 
@@ -431,11 +441,13 @@ class IsoCopy:
             universal_newlines=True,
             # File names of the ISO can show up in messages in any encoding.
             errors="backslashreplace",
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
         ) as process:
             self.spawned_process = process
             for line in process.stdout:
                 if stop_requested():
-                    process.kill()
+                    self.stop_spawned_process()
                     break
 
                 # The script reports plain byte counts, everything else is a

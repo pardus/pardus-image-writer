@@ -146,11 +146,16 @@ def run(cmd, vital=True):
     A shell is never involved, so a device path or a file name can not turn
     into extra commands. With vital=True a non zero exit raises
     CalledProcessError.
+
+    stdin is the cancel pipe and stdout the progress protocol, so the command
+    gets neither of them.
     """
     if stop_requested():
         raise CancelledError()
 
-    subprocess.run(cmd, check=vital)
+    subprocess.run(
+        cmd, check=vital, stdin=subprocess.DEVNULL, stdout=sys.stderr.fileno()
+    )
 
 
 def sync():
