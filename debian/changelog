@@ -1,3 +1,17 @@
+pardus-image-writer (0.9.1) yirmibes; urgency=medium
+
+  * fix: do not follow or recreate symbolic links that leave the ISO
+  * fix: mount the ISO through the descriptor that was validated
+  * fix: keep grub-install away from the boot loader of the host
+  * fix: never delete files through a mount point left in use
+  * fix: do not let the umask of the caller apply to the root scripts
+  * fix: treat file names and disk labels as untrusted text
+  * fix: report an image that shrinks during the write as an error
+  * fix: stop the whole copy on cancel and isolate external commands
+  * fix: ignore FUSE mounts that only pretend to be on the USB disk
+
+ -- Emin Fedar <emin.fedar@pardus.org.tr>  Thu, 31 Dec 2026 12:37:08 +0300
+
 pardus-image-writer (0.9.0) yirmibes; urgency=medium
 
   * fix: prevent security holes, remaining time added, general refactoring
