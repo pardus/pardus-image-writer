@@ -9,11 +9,14 @@ stdout carries the progress protocol MainWindow parses (TOTAL_BYTES:, BYTES:,
 COPIED:); everything else goes to stderr.
 """
 
+import errno
+import fcntl
 import math
 import os
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -37,7 +40,19 @@ RUNTIME_DIRECTORY = "/run/pardus-image-writer"
 # unknown origin as root. Without these options a crafted image could ship a
 # setuid root binary or a device node, and while the copy runs any local user
 # would be able to use it.
-MOUNT_OPTIONS = "nosuid,nodev,noexec"
+# nosymfollow covers the links: the caller owns the ISO file and can change its
+# bytes while it is mounted, so a path that was checked may turn into a link to
+# a file of this machine before it is opened. The kernel refuses to follow it.
+MOUNT_OPTIONS = "nosuid,nodev,noexec,nosymfollow"
+
+# From <linux/loop.h>
+LOOP_CONFIGURE = 0x4C0A
+LOOP_CTL_GET_FREE = 0x4C82
+LO_FLAGS_READ_ONLY = 1
+LO_FLAGS_AUTOCLEAR = 4
+LOOP_CONFIG_SIZE = 304  # sizeof(struct loop_config)
+LOOP_CONFIG_FLAGS_OFFSET = 60  # offsetof(struct loop_config, info.lo_flags)
+LOOP_ATTACH_ATTEMPTS = 10
 
 # parted aligns the first partition at 1MB and a filesystem needs room for its
 # own metadata, so an ISO that is only just smaller than the disk still does
@@ -51,7 +66,6 @@ class IsoCopy:
         # Define file variables
         self.iso_mounted_path = os.path.join(RUNTIME_DIRECTORY, "iso")
         self.usb_mounted_path = os.path.join(RUNTIME_DIRECTORY, "usb")
-        self.iso_file_path = iso_path  # e.g. "/home/user/Downloads/pardus.iso"
         self.drive = drive  # e.g. "/dev/sdb"
 
         # Variables
@@ -60,8 +74,8 @@ class IsoCopy:
         self.cancelled = False
         self.is_windows = is_windows
 
-        # Kept open for the whole run so the inode that was accepted cannot be
-        # replaced by another one afterwards.
+        # Kept open for the whole run and mounted through this descriptor, so
+        # the file that was accepted cannot be replaced by another one.
         self.iso_descriptor, self.iso_size = self.open_iso_file(iso_path)
 
         # Validate, unmount and claim the drive before a single byte is touched.
@@ -279,6 +293,51 @@ class IsoCopy:
         os.makedirs(self.iso_mounted_path, mode=0o700, exist_ok=True)
         os.makedirs(self.usb_mounted_path, mode=0o700, exist_ok=True)
 
+    def attach_loop_device(self):
+        """Attach the accepted ISO descriptor to a free loop device.
+
+        The path must not be handed to mount: it would be opened a second time,
+        as root, and by then it can lead to a file the caller may not read. A
+        path starting with "-" would even be parsed as an option. mount also
+        resolves /proc/self/fd/N back to the path, so the loop device has to be
+        set up here.
+
+        Returns (loop_descriptor, loop_path). The device is released by the
+        kernel on its last close, so the descriptor has to stay open until the
+        filesystem is mounted.
+        """
+        config = bytearray(LOOP_CONFIG_SIZE)
+        struct.pack_into("=I", config, 0, self.iso_descriptor)
+        struct.pack_into(
+            "=I",
+            config,
+            LOOP_CONFIG_FLAGS_OFFSET,
+            LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR,
+        )
+
+        control = os.open("/dev/loop-control", os.O_RDWR | os.O_CLOEXEC)
+        try:
+            for _attempt in range(LOOP_ATTACH_ATTEMPTS):
+                loop_path = "/dev/loop{}".format(
+                    fcntl.ioctl(control, LOOP_CTL_GET_FREE)
+                )
+                if not wait_for_block_device(loop_path):
+                    raise DriveError("{} did not appear.".format(loop_path))
+
+                loop_descriptor = os.open(loop_path, os.O_RDWR | os.O_CLOEXEC)
+                try:
+                    fcntl.ioctl(loop_descriptor, LOOP_CONFIGURE, bytes(config))
+                    return loop_descriptor, loop_path
+                except OSError as error:
+                    os.close(loop_descriptor)
+                    # Somebody else took the device since it was reported free.
+                    if error.errno != errno.EBUSY:
+                        raise
+        finally:
+            os.close(control)
+
+        raise DriveError("Could not find a free loop device.")
+
     def mount_folders(self, drive):
         partition1 = "{}1".format(drive)
 
@@ -292,17 +351,21 @@ class IsoCopy:
         self.create_runtime_directory()
 
         # Mount ISO Image
-        run(
-            [
-                "mount",
-                "-o",
-                "ro," + MOUNT_OPTIONS,
-                "-t",
-                "udf" if self.is_windows else "iso9660",
-                self.iso_file_path,
-                self.iso_mounted_path,
-            ]
-        )
+        loop_descriptor, loop_path = self.attach_loop_device()
+        try:
+            run(
+                [
+                    "mount",
+                    "-o",
+                    "ro," + MOUNT_OPTIONS,
+                    "-t",
+                    "udf" if self.is_windows else "iso9660",
+                    loop_path,
+                    self.iso_mounted_path,
+                ]
+            )
+        finally:
+            os.close(loop_descriptor)
 
         # Mount USB
         run(
