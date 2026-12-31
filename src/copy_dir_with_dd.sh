@@ -50,21 +50,41 @@ find . -type f -print0 | while IFS= read -r -d '' file; do
 	echo "COPIED:$COPIED_FILES:$TOTAL_FILE_COUNT"
 done || exit 1
 
-# FAT32 cannot store symbolic links, so a link the ISO ships is not an error:
-# failing here would throw away a copy that is otherwise complete.  Replacing
-# the link with its target is only safe for a regular file - an ISO carries
-# links like "debian -> ." that would make the copy recurse forever - so
-# anything else is reported and skipped.
+# The ISO is untrusted and this script runs as root, so a symbolic link in it
+# must neither be followed out of the ISO nor be recreated on the target:
+#   - following "x -> /etc/shadow" would copy a file of this machine onto the
+#     USB disk, where anybody holding the disk can read it;
+#   - recreating "boot -> /etc" on a target that can store links (NTFS) would
+#     make grub-install write to this machine instead of the USB disk.
+# A link is therefore replaced with the regular file it points to, and only
+# when the fully resolved path is still inside the ISO. Links to directories
+# are skipped, an ISO carries links like "debian -> ." that would make the copy
+# recurse forever. A skipped link is not an error: failing here would throw
+# away a copy that is otherwise complete.
+SOURCE_ROOT=$(realpath -e -- "$SOURCE") || exit 1
+
 find . -type l -print0 | while IFS= read -r -d '' link; do
-	if cp -P "$link" "$TARGET/$link" 2>/dev/null; then
+	# The trailing "x" keeps newlines at the end of a file name, which command
+	# substitution would strip and so resolve to a different file.
+	resolved=$(realpath -z -e -- "$link" 2>/dev/null | tr -d '\0'; echo x)
+	resolved=${resolved%x}
+
+	case "$resolved" in
+	"$SOURCE_ROOT"/*) ;;
+	*)
+		echo "copy_dir_with_dd.sh: skipped symbolic link $link, it is broken or points outside of the ISO" >&2
+		continue
+		;;
+	esac
+
+	if [ ! -f "$resolved" ]; then
+		echo "copy_dir_with_dd.sh: skipped symbolic link $link, it does not point to a regular file" >&2
 		continue
 	fi
 
-	if [ -f "$link" ] && cp -L "$link" "$TARGET/$link" 2>/dev/null; then
-		continue
-	fi
-
-	echo "copy_dir_with_dd.sh: skipped symbolic link $link, the target filesystem does not support it" >&2
+	# The path is already resolved, so -P only refuses a link that appeared
+	# after the check above.
+	cp -P -- "$resolved" "$TARGET/$link" || exit 1
 done || exit 1
 
 sync
