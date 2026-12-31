@@ -22,6 +22,12 @@ import sys
 import time
 from subprocess import Popen, PIPE
 
+# pkexec keeps the umask of the caller. Set a safe one before the imports below
+# can write a __pycache__ next to the scripts: with a umask of 0 every local
+# user could replace the bytecode that the next run executes as root.
+os.umask(0o022)
+sys.dont_write_bytecode = True
+
 from USBDeviceManager import DriveError, prepare_usb_drive, read_sysfs_int
 from USBDeviceManager import reassert_usb_drive, unmount_drive
 from Utils import CancelledError, exit_as_cancelled, fail, log, open_as_caller
