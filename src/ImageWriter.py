@@ -87,7 +87,8 @@ def write_image(image_file, drive_file, total_bytes):
     sys.stdout.flush()
 
     while not stop_requested():
-        chunk = image_file.read(BUFFER_SIZE)
+        # Never read past the size that was checked against the disk.
+        chunk = image_file.read(min(BUFFER_SIZE, total_bytes - written_bytes))
         if not chunk:
             break
 
@@ -104,8 +105,12 @@ def write_image(image_file, drive_file, total_bytes):
     drive_file.flush()
     os.fsync(drive_file.fileno())
 
-    print("{} {}".format(total_bytes, total_bytes))
-    sys.stdout.flush()
+    if written_bytes != total_bytes:
+        raise OSError(
+            "the image changed while it was read, {} of {} bytes written".format(
+                written_bytes, total_bytes
+            )
+        )
 
     return True
 
