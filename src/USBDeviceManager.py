@@ -94,12 +94,19 @@ def get_mounts():
 
     Sources are resolved, because a filesystem can be mounted through a symlink
     such as /dev/disk/by-uuid/... while it still lives on the target drive.
+
+    Plain FUSE mounts are left out: any user can create one with a made up
+    source like /dev/sdb1 and block every write to that disk by keeping it
+    busy. A FUSE filesystem that really sits on a block device is listed as
+    "fuseblk", which only root can mount.
     """
     mounts = []
     with open("/proc/self/mounts", "r") as mounts_file:
         for line in mounts_file:
             fields = line.split()
-            if len(fields) < 2:
+            if len(fields) < 3:
+                continue
+            if fields[2] == "fuse" or fields[2].startswith("fuse."):
                 continue
             source = os.path.realpath(unescape_mount_field(fields[0]))
             mounts.append((source, unescape_mount_field(fields[1])))
@@ -194,12 +201,17 @@ def unmount_drive(drive, block_name):
         raise DriveError("umount command not found.")
 
     device_paths = set([drive] + get_partitions(block_name))
-    for source, mount_point in get_mounts():
+    # Newest first, so a mount below another one does not keep it busy. The mount
+    # point is used because umount would look up a device name in the mount table
+    # again, where a made up FUSE source matches too.
+    for source, mount_point in reversed(get_mounts()):
         if source not in device_paths:
             continue
 
         result = subprocess.run(
-            [umount, source], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+            [umount, "--", mount_point],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
         if result.returncode != 0:
             reason = result.stderr.decode("utf-8", "replace").strip()
