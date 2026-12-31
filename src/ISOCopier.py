@@ -429,6 +429,8 @@ class IsoCopy:
             stderr=subprocess.STDOUT,
             bufsize=1,
             universal_newlines=True,
+            # File names of the ISO can show up in messages in any encoding.
+            errors="backslashreplace",
         ) as process:
             self.spawned_process = process
             for line in process.stdout:
@@ -438,7 +440,7 @@ class IsoCopy:
 
                 # The script reports plain byte counts, everything else is a
                 # protocol line of its own (TOTAL_BYTES:, COPIED:).
-                if line.strip().isdigit():
+                if line.isascii() and line.strip().isdigit():
                     sys.stdout.write("BYTES:{}".format(line))
                 else:
                     sys.stdout.write(line)

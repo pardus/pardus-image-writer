@@ -42,6 +42,11 @@ locale.bindtextdomain(APPNAME, TRANSLATIONS_PATH)
 locale.textdomain(APPNAME)
 
 
+def is_number(text):
+    """isdigit alone also accepts characters like "²" that int() rejects."""
+    return text.isascii() and text.isdigit()
+
+
 def seconds_to_formatted_time(sec):
     """Format a duration as 01:23, growing to 1:02:03 past the hour."""
     hours, remainder = divmod(int(sec), 3600)
@@ -502,12 +507,19 @@ class MainWindow:
 
     def on_btn_start_clicked(self, button):
         # Ask if it is ok?
+        # The file name and the disk label are untrusted. Unescaped, a "&" makes
+        # set_markup fail and the label keeps showing the previous disk.
         self.lbl_prewrite_filename.set_markup(
-            "- <b>{}</b>".format(self.iso_file_path.split("/")[-1])
+            "- <b>{}</b>".format(
+                GLib.markup_escape_text(self.iso_file_path.split("/")[-1])
+            )
         )
         self.lbl_prewrite_disk.set_markup(
             "- <b>{} [ {} ]</b> <i>( /dev/{} )</i>".format(
-                self.usb_device[1], self.usb_device[2], self.usb_device[0]
+                *(
+                    GLib.markup_escape_text(self.usb_device[index])
+                    for index in (1, 2, 0)
+                )
             )
         )
 
@@ -607,7 +619,7 @@ class MainWindow:
         if self.write_mode == WriteMode.DD:
             # A malformed or empty line must not take down the io watch.
             fields = line.split()
-            if len(fields) != 2 or not all(field.isdigit() for field in fields):
+            if len(fields) != 2 or not all(map(is_number, fields)):
                 return True
 
             written = int(fields[0])
@@ -631,7 +643,7 @@ class MainWindow:
             # so the rest of the write would report no progress at all.
             if line.startswith("COPIED:"):  # COPIED:10:20
                 fields = line.split(":")
-                if len(fields) != 3 or not all(f.isdigit() for f in fields[1:]):
+                if len(fields) != 3 or not all(map(is_number, fields[1:])):
                     return True
 
                 self.written_bytes += self.written_tmp_bytes
@@ -641,13 +653,13 @@ class MainWindow:
 
             elif line.startswith("BYTES:"):  # BYTES:1234756
                 value = line[len("BYTES:") :]
-                if not value.isdigit():
+                if not is_number(value):
                     return True
                 self.written_tmp_bytes = int(value)
 
             elif line.startswith("TOTAL_BYTES:"):  # TOTAL_BYTES:1234756
                 value = line[len("TOTAL_BYTES:") :]
-                if not value.isdigit():
+                if not is_number(value):
                     return True
                 # An empty ISO is rejected by the writer, but a zero here would
                 # still divide below.

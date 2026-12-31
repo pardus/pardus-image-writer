@@ -69,16 +69,18 @@ find . -type l -print0 | while IFS= read -r -d '' link; do
 	resolved=$(realpath -z -e -- "$link" 2>/dev/null | tr -d '\0'; echo x)
 	resolved=${resolved%x}
 
+	# Messages end up in the progress stream, so the name is printed with %q: a
+	# newline in it could otherwise forge a protocol line.
 	case "$resolved" in
 	"$SOURCE_ROOT"/*) ;;
 	*)
-		echo "copy_dir_with_dd.sh: skipped symbolic link $link, it is broken or points outside of the ISO" >&2
+		printf 'copy_dir_with_dd.sh: skipped symbolic link %q, it is broken or points outside of the ISO\n' "$link" >&2
 		continue
 		;;
 	esac
 
 	if [ ! -f "$resolved" ]; then
-		echo "copy_dir_with_dd.sh: skipped symbolic link $link, it does not point to a regular file" >&2
+		printf 'copy_dir_with_dd.sh: skipped symbolic link %q, it does not point to a regular file\n' "$link" >&2
 		continue
 	fi
 
