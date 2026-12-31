@@ -431,6 +431,10 @@ class IsoCopy:
 
         boot_directory = os.path.join(usb_mounted_path, "boot")
 
+        # Remove the grub data copied from the ISO. grub-install would trust
+        # its device.map and open every path listed in there as root.
+        shutil.rmtree(os.path.join(boot_directory, "grub"), ignore_errors=True)
+
         if self.is_windows:
             run(
                 [
@@ -443,8 +447,7 @@ class IsoCopy:
             )
             return
 
-        # Remove grub & efi information on copied ISO file data:
-        shutil.rmtree(os.path.join(boot_directory, "grub"), ignore_errors=True)
+        # Remove efi information on copied ISO file data:
         shutil.rmtree(os.path.join(usb_mounted_path, "EFI"), ignore_errors=True)
 
         # Install new grub on efi partition
@@ -467,7 +470,6 @@ class IsoCopy:
                 drive,
             ]
         )
-        run(["grub-install", "--recheck", drive])
 
     def windows_iso_addition(self, usb_mounted_path):
         grub_cfg_path = os.path.join(usb_mounted_path, "boot", "grub", "grub.cfg")
