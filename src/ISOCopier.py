@@ -36,6 +36,12 @@ UEFI_PARTITION_SIZE = 200 * 1024 * 1024  # 200MB EFI partition for Windows mode
 # the whole subtree unreachable for every other local user instead.
 RUNTIME_DIRECTORY = "/run/pardus-image-writer"
 
+# The mount points are fixed, so only one run may use them at a time. The lock
+# lives outside of the directory above because that one is removed at the end.
+LOCK_FILE = "/run/pardus-image-writer.lock"
+
+UNMOUNT_ATTEMPTS = 10
+
 # The ISO is a file the user picked, so the kernel parses a filesystem of
 # unknown origin as root. Without these options a crafted image could ship a
 # setuid root binary or a device node, and while the copy runs any local user
@@ -78,6 +84,8 @@ class IsoCopy:
         # the file that was accepted cannot be replaced by another one.
         self.iso_descriptor, self.iso_size = self.open_iso_file(iso_path)
 
+        self.lock_descriptor = self.acquire_lock()
+
         # Validate, unmount and claim the drive before a single byte is touched.
         try:
             self.block_name, self.drive_size = prepare_usb_drive(drive)
@@ -95,6 +103,25 @@ class IsoCopy:
         # The GUI runs as the user and cannot signal a root process, so it
         # cancels by closing the pipe it holds on stdin.
         watch_stdin_for_cancel(self.stop_spawned_process)
+
+    def acquire_lock(self):
+        """Refuse to start while another ISO mode run uses the mount points.
+
+        The lock is released by the kernel when this process ends.
+        """
+        try:
+            descriptor = os.open(
+                LOCK_FILE,
+                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                0o600,
+            )
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail("Another ISO mode write is already running.")
+        except OSError as error:
+            fail("Could not lock {}: {}".format(LOCK_FILE, error))
+
+        return descriptor
 
     def open_iso_file(self, iso_path):
         """Open the ISO and make sure it is a real, non empty file.
@@ -341,8 +368,9 @@ class IsoCopy:
     def mount_folders(self, drive):
         partition1 = "{}1".format(drive)
 
-        # Unmount first if already mounted
-        self.unmount_tmp_folders()
+        # Unmount first if a previous run was killed and left them mounted
+        if not self.unmount_tmp_folders():
+            raise DriveError("{} is still in use.".format(RUNTIME_DIRECTORY))
         self.remove_tmp_folders()
 
         # The desktop may have auto mounted the partitions we just created.
@@ -482,25 +510,41 @@ class IsoCopy:
 
     def finish_writing(self):
         # Runs while unwinding an error or a cancel too, so it must not raise.
-        for command in (
-            ["sync"],
-            ["umount", self.iso_mounted_path],
-            ["umount", self.usb_mounted_path],
-            ["umount", "{}1".format(self.drive)],
-        ):
-            subprocess.run(
-                command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
+        self.run_quietly(["sync"])
 
-        shutil.rmtree(RUNTIME_DIRECTORY, ignore_errors=True)
+        if not self.unmount_tmp_folders():
+            # The data may not have reached the disk, so this is not a success.
+            log("Error: could not unmount {}.".format(RUNTIME_DIRECTORY))
+            self.exit_code = 1
+
+        self.run_quietly(["umount", "{}1".format(self.drive)])
+        self.remove_tmp_folders()
+
+    def run_quietly(self, command):
+        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def unmount_tmp_folders(self):
-        run(["umount", self.iso_mounted_path], False)
-        run(["umount", self.usb_mounted_path], False)
+        """Unmount both mount points. Returns whether they are free now."""
+        for path in (self.iso_mounted_path, self.usb_mounted_path):
+            for _attempt in range(UNMOUNT_ATTEMPTS):
+                if not os.path.ismount(path):
+                    break
+                self.run_quietly(["umount", path])
+                if os.path.ismount(path):
+                    time.sleep(0.5)
+
+        return not any(
+            map(os.path.ismount, (self.iso_mounted_path, self.usb_mounted_path))
+        )
 
     def remove_tmp_folders(self):
-        shutil.rmtree(self.iso_mounted_path, ignore_errors=True)
-        shutil.rmtree(self.usb_mounted_path, ignore_errors=True)
+        # Never remove these recursively: if something is still mounted, that
+        # would delete the files of the mounted filesystem.
+        for path in (self.iso_mounted_path, self.usb_mounted_path, RUNTIME_DIRECTORY):
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":
